@@ -71,7 +71,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y android-sdk-libsparse-utils tar xz-utils lz4 unzip p7zip-full file wget curl megatools f2fs-tools erofs-utils python3-pip
           pip install gdown
-          curl -fsSL https://get.docker.com -o get-docker.sh
+          curl -fsSL https://docker.com -o get-docker.sh
           sudo sh get-docker.sh
 
       - name: Verify and Prepare Script
@@ -97,7 +97,6 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
-
           echo "==> Downloading Base Firmware..."
           if [[ "$PRESET" == "Samsung A04s (64GB)" ]]; then
             gdown --quiet --output stock_firmware.zip '1C9GtYTn1EZ4sQN7qfJeWN6gxDj_WbgY-' || report_error "Preset firmware download failed" "Could not download the selected Samsung A04s firmware." "Rerun the workflow or select a custom direct-download URL for a public firmware ZIP."
@@ -106,7 +105,7 @@ jobs:
           elif [[ "$PRESET" == "Samsung A15 (128/256GB)" ]]; then
             gdown --quiet --output stock_firmware.zip '12FoeBkPDHddj4lzd-T6pjHRQ8Ey3c2U8' || report_error "Preset firmware download failed" "Could not download the selected Samsung A15 firmware." "Rerun the workflow or select a custom direct-download URL for a public firmware ZIP."
           elif [ -n "$FIRMWARE_URL" ]; then
-            if [[ "$FIRMWARE_URL" == *"drive.google.com"* || "$FIRMWARE_URL" == *"docs.google.com"* ]]; then
+            if [[ "$FIRMWARE_URL" == *"https://google.com"* || "$FIRMWARE_URL" == *"https://google.com"* ]]; then
               if [[ "$FIRMWARE_URL" == *"/folders/"* ]]; then
                 report_error "Google Drive folder link is not supported" "The firmware input points to a Google Drive folder, not a single file." "Open the firmware ZIP in Drive and share the file itself with Anyone with the link, then paste that file-sharing URL."
               fi
@@ -120,43 +119,35 @@ jobs:
           else
             report_error "Stock firmware URL is missing" "Choose a firmware preset or provide a custom firmware URL." "The custom URL must download a Samsung firmware ZIP. Google Drive file-sharing links are supported when the file is publicly accessible."
           fi
-
           if [ ! -f "stock_firmware.zip" ] || [ ! -s "stock_firmware.zip" ]; then
             report_error "Stock firmware download is missing or empty" "No firmware file was downloaded." "Check that the URL points to a real file and that the file is accessible without signing in."
           fi
-
           FIRMWARE_TYPE=$(file -b stock_firmware.zip)
           echo "Detected firmware download type: $FIRMWARE_TYPE"
           if ! unzip -tq stock_firmware.zip >/dev/null 2>&1; then
             report_error "Stock firmware input is not a ZIP file" "The downloaded response is not a valid ZIP archive. It may be an HTML page, plain text, or a firmware information page." "Provide a direct link to the Samsung firmware ZIP itself, not a webpage like a SamFW model/version page. For Google Drive, use the share link for the actual file and allow access to Anyone with the link."
           fi
-
           AP_ENTRY=$(unzip -Z1 stock_firmware.zip | grep -iE '(^|/)AP_[^/]*\.tar\.md5$' | head -n 1 || true)
           if [ -z "$AP_ENTRY" ]; then
             report_error "Samsung AP firmware archive is missing" "The ZIP is valid, but it does not contain an AP_*.tar.md5 file." "Use the full Samsung firmware ZIP, not an extracted file or a different package. The AP archive must contain super.img.lz4."
           fi
-
           echo "==> Extracting AP file..."
           unzip -o -j stock_firmware.zip "$AP_ENTRY" >/dev/null || report_error "Could not extract AP firmware" "The AP_*.tar.md5 archive could not be extracted from the firmware ZIP." "Download the complete Samsung firmware ZIP again and check that the link is not expired or restricted."
           AP_FILENAME=$(basename "$AP_ENTRY")
           if [ ! -s "$AP_FILENAME" ]; then
             report_error "AP firmware file is missing" "The AP archive was listed in the ZIP but was not extracted." "Check the ZIP archive and provide a complete Samsung firmware download."
           fi
-
           if ! tar -tf "$AP_FILENAME" | grep -iE '(^|/)super\.img[^/]*\.lz4' >/dev/null; then
             report_error "Super image is missing from AP firmware" "The AP archive does not contain a super.img LZ4 image." "Use a full, compatible Samsung firmware package that includes super.img.lz4."
           fi
-
           rm stock_firmware.zip
           echo "==> Extracting super.img.lz4..."
           tar -xf "$AP_FILENAME" --wildcards '*super.img*.lz4' || report_error "Could not extract super.img.lz4" "The super image could not be extracted from the AP archive." "Try downloading the firmware ZIP again and verify that the file is complete."
           rm "$AP_FILENAME"
-
           SUPER_LZ4=$(find . -maxdepth 1 -type f -name '*super.img*.lz4' -print -quit)
           if [ -z "$SUPER_LZ4" ] || [ ! -s "$SUPER_LZ4" ]; then
             report_error "Extracted super image is missing" "No non-empty super.img LZ4 file was produced from the AP archive." "Provide a complete Samsung firmware ZIP containing AP_*.tar.md5 with super.img.lz4 inside."
           fi
-
           echo "==> Decompressing LZ4..."
           lz4 -d "$SUPER_LZ4" stock_super_sparse.img || report_error "Could not decompress super image" "The extracted super.img.lz4 file is invalid or incomplete." "Download the complete firmware ZIP again and check that it matches the target device."
           rm "$SUPER_LZ4"
@@ -164,8 +155,8 @@ jobs:
             report_error "Stock super image is empty" "Decompression did not produce a usable stock super image." "Use a complete, uncorrupted Samsung firmware ZIP."
           fi
 
-           - name: Download and Extract Custom System
-       env:
+      - name: Download and Extract Custom System
+        env:
           ROM_URL: ${{ github.event.inputs.custom_system_url }}
         run: |
           cd work
@@ -180,6 +171,8 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
+
+
       - name: Run Repack
         run: |
           FLAGS="-r $(pwd)/work"
