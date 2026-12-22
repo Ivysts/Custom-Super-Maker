@@ -164,7 +164,7 @@ jobs:
             report_error "Stock super image is empty" "Decompression did not produce a usable stock super image." "Use a complete, uncorrupted Samsung firmware ZIP."
           fi
 
-      - name: Download and Extract Custom System
+           - name: Download and Extract Custom System
         env:
           ROM_URL: ${{ github.event.inputs.custom_system_url }}
         run: |
@@ -187,6 +187,52 @@ jobs:
           if [[ "$ROM_URL" == *"/folders/"* ]]; then
             report_error "Google Drive folder link is not supported" "The ROM input points to a Google Drive folder, not a single file." "Open the ROM archive/image in Drive and share the file itself with Anyone with the link, then paste that file-sharing URL."
           fi
+
+          echo "==> Downloading Custom ROM..."
+          if [[ "$ROM_URL" == *"https://google.com"* || "$ROM_URL" == *"https://google.com"* ]]; then
+            gdown --fuzzy --output custom_rom_download "$ROM_URL" || report_error "Google Drive ROM download failed" "Could not download the file from Google Drive." "Make sure the file is shared with Anyone with the link."
+          elif [[ "$ROM_URL" == *"mega.nz"* ]]; then
+            megadl -o custom_rom_download "$ROM_URL" || report_error "MEGA ROM download failed" "Could not download the file from MEGA." "Check that the MEGA link is valid."
+          else
+            curl -fL "$ROM_URL" -o custom_rom_download || report_error "ROM download failed" "Could not download the custom ROM URL." "Verify that the direct URL is valid and accessible."
+          fi
+
+          if [ ! -s "custom_rom_download" ]; then
+            report_error "Downloaded ROM is empty" "The downloaded ROM file is missing or 0 bytes." "Check the download link and try again."
+          fi
+
+          FILE_TYPE=$(file -b custom_rom_download)
+          echo "Detected ROM file type: $FILE_TYPE"
+
+          if echo "$FILE_TYPE" | grep -qi "XZ compressed"; then
+            mv custom_rom_download custom_rom.img.xz
+            xz -d custom_rom.img.xz
+            mv custom_rom.img custom_system.img
+          elif echo "$FILE_TYPE" | grep -qi "gzip compressed"; then
+            mv custom_rom_download custom_rom.img.gz
+            gzip -d custom_rom.img.gz
+            mv custom_rom.img custom_system.img
+          elif echo "$FILE_TYPE" | grep -qi "LZ4 compressed"; then
+            mv custom_rom_download custom_rom.img.lz4
+            lz4 -d custom_rom.img.lz4 custom_system.img
+            rm -f custom_rom.img.lz4
+          elif echo "$FILE_TYPE" | grep -qi "Zip archive"; then
+            mkdir -p rom_unzip
+            unzip -o custom_rom_download -d rom_unzip
+            IMG_FOUND=$(find rom_unzip -type f -name "*.img" | head -n 1)
+            if [ -z "$IMG_FOUND" ]; then
+              report_error "No .img found inside ZIP" "The downloaded ZIP archive did not contain a .img file." "Provide a GSI .img, .img.xz, or ZIP containing a system .img."
+            fi
+            mv "$IMG_FOUND" custom_system.img
+            rm -rf rom_unzip custom_rom_download
+          else
+            mv custom_rom_download custom_system.img
+          fi
+
+          if [ ! -s "custom_system.img" ]; then
+            report_error "Custom system image missing" "Failed to produce custom_system.img." "Check the archive format and try again."
+          fi
+          ls -lh custom_system.img
 
       - name: Run Repack
         run: |
