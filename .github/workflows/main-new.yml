@@ -1,0 +1,304 @@
+name: Android Super Repack (Universal FS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_preset:
+        description: 'Select Stock Firmware Source'
+        required: true
+        default: 'none (Use Custom URL below)'
+        type: choice
+        options:
+          - 'none (Use Custom URL below)'
+          - 'Samsung A04s (64GB)'
+          - 'Samsung A12s A127F'
+          - 'Samsung A15 (128/256GB)'
+      stock_firmware_url:
+        description: 'Custom Stock Firmware URL (Required if preset is none)'
+        required: false
+        type: string
+      custom_system_url:
+        description: 'Custom ROM URL (LineageOS, etc.)'
+        required: true
+        type: string
+      upload_to_release:
+        description: 'Upload to Release?'
+        required: true
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Optional release tag (defaults to build-<run_id>)'
+        required: false
+        type: string
+      empty_product:
+        description: 'Use empty product.img (-e)'
+        required: false
+        type: boolean
+        default: false
+      empty_system_ext:
+        description: 'Use empty system_ext.img (-x)'
+        required: false
+        type: boolean
+        default: false
+      silent_mode:
+        description: 'Silent mode (-s)'
+        required: false
+        type: boolean
+        default: true
+      writable:
+        description: 'Make partitions writable (-w)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: repack-super-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repack-super:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-gdown-${{ runner.os }}
+
+      - name: Install Dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            android-sdk-libsparse-utils \
+            tar \
+            xz-utils \
+            lz4 \
+            zstd \
+            unzip \
+            p7zip-full \
+            file \
+            wget \
+            curl \
+            megatools \
+            f2fs-tools \
+            erofs-utils \
+            python3-pip
+          python3 -m pip install --upgrade --break-system-packages gdown || pip install gdown
+
+      - name: Validate Inputs and Script
+        shell: bash
+        env:
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+          ROM_URL: ${{ inputs.custom_system_url }}
+        run: |
+          test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
+          chmod +x ./scripts/repacksuper.sh
+          mkdir -p work
+
+          if [[ "$PRESET" == "none (Use Custom URL below)" && -z "$FIRMWARE_URL" ]]; then
+            echo "::error::Choose a firmware preset or provide stock_firmware_url."
+            exit 1
+          fi
+          if [[ -z "$ROM_URL" ]]; then
+            echo "::error::custom_system_url is required."
+            exit 1
+          fi
+
+      - name: Download and Extract Stock Super Image
+        shell: bash
+        working-directory: work
+        env:
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+        run: |
+          set -euo pipefail
+          report_error() { echo "::error title=$1::$2"; exit 1; }
+
+          case "$PRESET" in
+            "Samsung A04s (64GB)")
+              gdown --quiet --output stock_firmware.zip '1C9GtYTn1EZ4sQN7qfJeWN6gxDj_WbgY-' \
+                || report_error "Preset download failed" "Samsung A04s firmware"
+              ;;
+            "Samsung A12s A127F")
+              gdown --quiet --output stock_firmware.zip '1J38ATKSjoVN2yqVc_GF6JD9GKaPuhK2g' \
+                || report_error "Preset download failed" "Samsung A12s firmware"
+              ;;
+            "Samsung A15 (128/256GB)")
+              gdown --quiet --output stock_firmware.zip '12FoeBkPDHddj4lzd-T6pjHRQ8Ey3c2U8' \
+                || report_error "Preset download failed" "Samsung A15 firmware"
+              ;;
+            *)
+              if [[ "$FIRMWARE_URL" =~ (drive|docs)\.google\.com ]]; then
+                gdown --fuzzy --quiet --output stock_firmware.zip "$FIRMWARE_URL" \
+                  || report_error "Drive download failed" "Could not download stock firmware."
+              elif [[ "$FIRMWARE_URL" == *"mega.nz"* ]]; then
+                megadl -o stock_firmware.zip "$FIRMWARE_URL" \
+                  || report_error "MEGA download failed" "Could not download stock firmware."
+              else
+                curl -fL --retry 3 --retry-delay 5 -A "Mozilla/5.0" "$FIRMWARE_URL" -o stock_firmware.zip \
+                  || report_error "Download failed" "Could not download stock firmware."
+              fi
+              ;;
+          esac
+
+          unzip -tq stock_firmware.zip >/dev/null 2>&1 || report_error "Invalid ZIP" "Stock firmware is not a valid ZIP."
+          AP_ENTRY=$(unzip -Z1 stock_firmware.zip | grep -iE '(^|/)AP_[^/]*\.tar\.md5$' | head -n 1 || true)
+          [ -n "$AP_ENTRY" ] || report_error "Missing AP" "AP_*.tar.md5 not found in ZIP."
+          unzip -o -j stock_firmware.zip "$AP_ENTRY" >/dev/null
+          AP_FILENAME=$(basename "$AP_ENTRY")
+          rm -f stock_firmware.zip
+
+          tar -xf "$AP_FILENAME" --wildcards '*super.img*.lz4'
+          rm -f "$AP_FILENAME"
+          SUPER_LZ4=$(find . -maxdepth 1 -type f -name '*super.img*.lz4' -print -quit)
+          [ -n "$SUPER_LZ4" ] || report_error "Missing super.img" "No super.img*.lz4 in AP archive."
+          lz4 -d "$SUPER_LZ4" stock_super_sparse.img
+          rm -f "$SUPER_LZ4"
+
+      - name: Download and Extract Custom System Image
+        shell: bash
+        working-directory: work
+        env:
+          ROM_URL: ${{ inputs.custom_system_url }}
+        run: |
+          set -euo pipefail
+          report_error() { echo "::error title=$1::$2"; exit 1; }
+
+          download_curl() {
+            curl -fL --retry 3 --retry-delay 5 -A "${2:-Mozilla/5.0}" "$1" -o custom_rom_download
+          }
+
+          if [[ "$ROM_URL" =~ (drive|docs)\.google\.com ]]; then
+            gdown --fuzzy --output custom_rom_download "$ROM_URL" \
+              || report_error "Google Drive ROM download failed" "Could not download from Google Drive."
+          elif [[ "$ROM_URL" == *"mega.nz"* ]]; then
+            megadl -o custom_rom_download "$ROM_URL" \
+              || report_error "MEGA ROM download failed" "Could not download from MEGA."
+          elif [[ "$ROM_URL" == *"sourceforge.net"* ]]; then
+            SF_URL="${ROM_URL%%\?*}"
+            SF_URL="${SF_URL%/}"
+            [[ "$SF_URL" == *"/projects/"*"/files/"* && "$SF_URL" != */download ]] && SF_URL="${SF_URL}/download"
+            download_curl "$SF_URL" "Wget/1.21.2" || report_error "SourceForge ROM download failed" "Check URL."
+          elif [[ "$ROM_URL" == *"mediafire.com"* ]]; then
+            MF_DIRECT=$(curl -fsSL -A "Mozilla/5.0" "$ROM_URL" \
+              | grep -oE "https://download[0-9]*\.mediafire\.com/[^\"' <>]+" | head -n 1 || true)
+            [ -n "$MF_DIRECT" ] || report_error "MediaFire resolution failed" "Could not extract direct link."
+            download_curl "$MF_DIRECT" || report_error "MediaFire ROM download failed" "Check link."
+          elif [[ "$ROM_URL" == *"dropbox.com"* ]]; then
+            DB_URL="$ROM_URL"
+            if [[ "$DB_URL" == *"dl=0"* ]]; then
+              DB_URL="${DB_URL//dl=0/dl=1}"
+            elif [[ "$DB_URL" != *"dl=1"* ]]; then
+              [[ "$DB_URL" == *"?"* ]] && DB_URL="${DB_URL}&dl=1" \vert{}\vert{} DB_URL="${DB_URL}?dl=1"
+            fi
+            download_curl "$DB_URL" || report_error "Dropbox ROM download failed" "Check link."
+          else
+            download_curl "$ROM_URL" || report_error "ROM download failed" "Could not download custom ROM URL."
+          fi
+
+          [ -s "custom_rom_download" ] || report_error "Downloaded ROM is empty" "0-byte file."
+          FILE_TYPE=$(file -b custom_rom_download)
+          echo "Detected ROM file type: $FILE_TYPE"
+          if echo "$FILE_TYPE" | grep -qiE "HTML document|SGML document"; then
+            report_error "Downloaded file is HTML" "Host returned a webpage instead of an image."
+          fi
+
+          pick_img() {
+            local dir="$1"
+            local img
+            img=$(find "$dir" -type f -iname "system*.img" | head -n 1 || true)
+            [ -n "$img" ] || img=$(find "$dir" -type f -name "*.img" | head -n 1 || true)
+            printf '%s' "$img"
+          }
+
+          if echo "$FILE_TYPE" | grep -qi "XZ compressed"; then
+            mv custom_rom_download custom_system.img.xz
+            xz -df custom_system.img.xz
+          elif echo "$FILE_TYPE" | grep -qi "gzip compressed"; then
+            mv custom_rom_download custom_system.img.gz
+            gzip -df custom_system.img.gz
+          elif echo "$FILE_TYPE" | grep -qi "LZ4 compressed"; then
+            mv custom_rom_download custom_rom.img.lz4
+            lz4 -d custom_rom.img.lz4 custom_system.img
+            rm -f custom_rom.img.lz4
+          elif echo "$FILE_TYPE" | grep -qi "Zstandard compressed"; then
+            mv custom_rom_download custom_rom.img.zst
+            zstd -d custom_rom.img.zst -o custom_system.img
+            rm -f custom_rom.img.zst
+          elif echo "$FILE_TYPE" | grep -qi "Zip archive"; then
+            mkdir -p rom_unzip
+            unzip -o custom_rom_download -d rom_unzip
+            IMG_FOUND=$(pick_img rom_unzip)
+            [ -n "$IMG_FOUND" ] || report_error "No .img in ZIP" "No image found inside ZIP."
+            mv "$IMG_FOUND" custom_system.img
+            rm -rf rom_unzip custom_rom_download
+          elif echo "$FILE_TYPE" | grep -qi "7-zip archive"; then
+            mkdir -p rom_7z
+            7z x -y custom_rom_download -o rom_7z
+            IMG_FOUND=$(pick_img rom_7z)
+            [ -n "$IMG_FOUND" ] || report_error "No .img in 7z" "No image found inside 7z."
+            mv "$IMG_FOUND" custom_system.img
+            rm -rf rom_7z custom_rom_download
+          else
+            mv custom_rom_download custom_system.img
+          fi
+
+          [ -s "custom_system.img" ] || report_error "Custom system image missing" "Failed to produce custom_system.img."
+          ls -lh custom_system.img
+
+      - name: Run Repack
+        shell: bash
+        run: |
+          FLAGS=(-r "$(pwd)/work")
+          [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
+          [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
+          [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
+          [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
+          echo "Running with flags: ${FLAGS[*]}"
+          ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
+
+      - name: Create Tarball
+        id: package
+        shell: bash
+        working-directory: work
+        run: |
+          set -euo pipefail
+          test -f repacked_super.img || { echo "::error::Repacked image missing."; exit 1; }
+          cp -f repacked_super.img super.img
+          TAR_NAME="repacked_super_$(date +%Y%m%d).tar"
+          tar -cf "$TAR_NAME" super.img
+          echo "tar_path=work/$TAR_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repacked-super-image
+          path: ${{ steps.package.outputs.tar_path }}
+          retention-days: 7
+
+      - name: Upload Release
+        if: inputs.upload_to_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+          files: ${{ steps.package.outputs.tar_path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
