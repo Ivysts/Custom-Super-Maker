@@ -129,16 +129,59 @@ jobs:
           }
           [ -n "$ROM_URL" ] || report_error "Custom ROM URL is missing" "No custom ROM URL was provided."
           echo "==> Downloading Custom ROM..."
-          if [[ "$ROM_URL" == *"https://google.com"* || "$ROM_URL" == *"https://google.com"* ]]; then
-            gdown --fuzzy --output custom_rom_download "$ROM_URL" || report_error "Google Drive ROM download failed" "Could not download from Google Drive."
+
+          if [[ "$ROM_URL" == *"drive.google.com"* || "$ROM_URL" == *"docs.google.com"* ]]; then
+            gdown --fuzzy --output custom_rom_download "$ROM_URL" \
+              || report_error "Google Drive ROM download failed" "Could not download from Google Drive."
+
           elif [[ "$ROM_URL" == *"mega.nz"* ]]; then
-            megadl -o custom_rom_download "$ROM_URL" || report_error "MEGA ROM download failed" "Could not download from MEGA."
+            megadl -o custom_rom_download "$ROM_URL" \
+              || report_error "MEGA ROM download failed" "Could not download from MEGA."
+
+          elif [[ "$ROM_URL" == *"sourceforge.net"* ]]; then
+            SF_URL="${ROM_URL%%\?*}"
+            SF_URL="${SF_URL%/}"
+            if [[ "$SF_URL" == *"/projects/"*"/files/"* && "$SF_URL" != */download ]]; then
+              SF_URL="${SF_URL}/download"
+            fi
+            curl -fL --retry 3 --retry-delay 5 -A "Wget/1.21.2" "$SF_URL" -o custom_rom_download \
+              || report_error "SourceForge ROM download failed" "Could not download from SourceForge."
+
+          elif [[ "$ROM_URL" == *"mediafire.com"* ]]; then
+            MF_DIRECT=$(curl -fsSL -A "Mozilla/5.0" "$ROM_URL" \
+              | grep -oE "https://download[0-9]*\.mediafire\.com/[^\"' <>]+" | head -n 1 || true)
+            [ -n "$MF_DIRECT" ] || report_error "MediaFire link resolution failed" "Could not extract direct download link from MediaFire."
+            curl -fL --retry 3 --retry-delay 5 -A "Mozilla/5.0" "$MF_DIRECT" -o custom_rom_download \
+              || report_error "MediaFire ROM download failed" "Could not download from MediaFire."
+
+          elif [[ "$ROM_URL" =~ pixeldrain\.com/u/([A-Za-z0-9_-]+) ]]; then
+            PD_ID="${BASH_REMATCH[1]}"
+            curl -fL --retry 3 --retry-delay 5 "https://pixeldrain.com/api/file/${PD_ID}?download" -o custom_rom_download \
+              || report_error "Pixeldrain ROM download failed" "Could not download from Pixeldrain."
+
+          elif [[ "$ROM_URL" == *"dropbox.com"* ]]; then
+            DB_URL="$ROM_URL"
+            if [[ "$DB_URL" == *"dl=0"* ]]; then
+              DB_URL="${DB_URL//dl=0/dl=1}"
+            elif [[ "$DB_URL" != *"dl=1"* ]]; then
+              [[ "$DB_URL" == *"?"* ]] && DB_URL="${DB_URL}&dl=1" || DB_URL="${DB_URL}?dl=1"
+            fi
+            curl -fL --retry 3 --retry-delay 5 -A "Mozilla/5.0" "$DB_URL" -o custom_rom_download \
+              || report_error "Dropbox ROM download failed" "Could not download from Dropbox."
+
           else
-            curl -fL "$ROM_URL" -o custom_rom_download || report_error "ROM download failed" "Could not download custom ROM URL."
+            curl -fL --retry 3 --retry-delay 5 -A "Mozilla/5.0" "$ROM_URL" -o custom_rom_download \
+              || report_error "ROM download failed" "Could not download from custom ROM URL."
           fi
+
           [ -s "custom_rom_download" ] || report_error "Downloaded ROM is empty" "Downloaded file is 0 bytes."
           FILE_TYPE=$(file -b custom_rom_download)
           echo "Detected ROM file type: $FILE_TYPE"
+
+          if echo "$FILE_TYPE" | grep -qiE "HTML document|SGML document"; then
+            report_error "Downloaded file is HTML" "The URL returned a webpage instead of a ROM file. Check the link or host."
+          fi
+
           if echo "$FILE_TYPE" | grep -qi "XZ compressed"; then
             mv custom_rom_download custom_rom.img.xz
             xz -d custom_rom.img.xz
@@ -151,6 +194,10 @@ jobs:
             mv custom_rom_download custom_rom.img.lz4
             lz4 -d custom_rom.img.lz4 custom_system.img
             rm -f custom_rom.img.lz4
+          elif echo "$FILE_TYPE" | grep -qi "Zstandard compressed"; then
+            mv custom_rom_download custom_rom.img.zst
+            zstd -d custom_rom.img.zst -o custom_system.img
+            rm -f custom_rom.img.zst
           elif echo "$FILE_TYPE" | grep -qi "Zip archive"; then
             mkdir -p rom_unzip
             unzip -o custom_rom_download -d rom_unzip
@@ -158,9 +205,17 @@ jobs:
             [ -n "$IMG_FOUND" ] || report_error "No .img in ZIP" "No .img found inside ZIP."
             mv "$IMG_FOUND" custom_system.img
             rm -rf rom_unzip custom_rom_download
+          elif echo "$FILE_TYPE" | grep -qi "7-zip archive"; then
+            mkdir -p rom_7z
+            7z x -y custom_rom_download -orom_7z
+            IMG_FOUND=$(find rom_7z -type f -name "*.img" | head -n 1)
+            [ -n "$IMG_FOUND" ] || report_error "No .img in 7z" "No .img found inside 7z archive."
+            mv "$IMG_FOUND" custom_system.img
+            rm -rf rom_7z custom_rom_download
           else
             mv custom_rom_download custom_system.img
           fi
+
           [ -s "custom_system.img" ] || report_error "Custom system image missing" "Failed to produce custom_system.img."
           ls -lh custom_system.img
 
