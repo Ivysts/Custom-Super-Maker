@@ -207,7 +207,7 @@ jobs:
             if [[ "$DB_URL" == *"dl=0"* ]]; then
               DB_URL="${DB_URL//dl=0/dl=1}"
             elif [[ "$DB_URL" != *"dl=1"* ]]; then
-              [[ "$DB_URL" == *"?"* ]] && DB_URL="${DB_URL}&dl=1" \vert{}\vert{} DB_URL="${DB_URL}?dl=1"
+              [[ "$DB_URL" == *"?"* ]] && DB_URL="${DB_URL}&dl=1" || DB_URL="${DB_URL}?dl=1"
             fi
             download_curl "$DB_URL" || report_error "Dropbox ROM download failed" "Check link."
           else
@@ -275,30 +275,50 @@ jobs:
           echo "Running with flags: ${FLAGS[*]}"
           ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
 
-      - name: Create Tarball
+      - name: Package Flashable Archive
         id: package
         shell: bash
         working-directory: work
         run: |
           set -euo pipefail
           test -f repacked_super.img || { echo "::error::Repacked image missing."; exit 1; }
-          cp -f repacked_super.img super.img
-          TAR_NAME="repacked_super_$(date +%Y%m%d).tar"
-          tar -cf "$TAR_NAME" super.img
-          echo "tar_path=work/$TAR_NAME" >> "$GITHUB_OUTPUT"
+          mv -f repacked_super.img super.img
+          BASE="repacked_super_$(date +%Y%m%d)"
+          tar -cf "$BASE.tar" super.img
+          rm -f super.img stock_super_sparse.img custom_system.img
+          rm -rf repacksuper
+
+          # GitHub release assets must be under 2 GiB, so compress and split.
+          mkdir -p out
+          7z a -t7z -mx=5 -v1900m "out/$BASE.tar.7z" "$BASE.tar"
+          rm -f "$BASE.tar"
+          if [[ ! -e "out/$BASE.tar.7z.002" ]]; then
+            mv "out/$BASE.tar.7z.001" "out/$BASE.tar.7z"
+          fi
+          (cd out && sha256sum -- * > SHA256SUMS.txt)
+          ls -l out
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: repacked-super-image
-          path: ${{ steps.package.outputs.tar_path }}
+          path: work/out/*
+          compression-level: 0
           retention-days: 7
 
       - name: Upload Release
-        if: inputs.upload_to_release == 'true'
+        if: inputs.upload_to_release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
-          files: ${{ steps.package.outputs.tar_path }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: work/out/*
+          body: |
+            Stock firmware: ${{ inputs.device_preset }}
+            System image: ${{ inputs.custom_system_url }}
+
+            Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.
+            Untested on a device. Keep stock firmware at hand before flashing.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
