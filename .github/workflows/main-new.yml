@@ -26,6 +26,11 @@ on:
         required: true
         type: boolean
         default: false
+      upload_to_gofile:
+        description: 'Also upload to Gofile (public link, added to the release notes)'
+        required: false
+        type: boolean
+        default: true
       release_tag:
         description: 'Optional release tag (defaults to build-<run_id>)'
         required: false
@@ -288,15 +293,46 @@ jobs:
           rm -f super.img stock_super_sparse.img custom_system.img
           rm -rf repacksuper
 
-          # GitHub release assets must be under 2 GiB, so compress and split.
           mkdir -p out
-          7z a -t7z -mx=5 -v1900m "out/$BASE.tar.7z" "$BASE.tar"
+          7z a -t7z -mx=5 "out/$BASE.tar.7z" "$BASE.tar"
           rm -f "$BASE.tar"
-          if [[ ! -e "out/$BASE.tar.7z.002" ]]; then
-            mv "out/$BASE.tar.7z.001" "out/$BASE.tar.7z"
+          echo "archive=out/$BASE.tar.7z" >> "$GITHUB_OUTPUT"
+
+      # Optional mirror: one unsplit file. A failure here must not block the release.
+      - name: Upload to Gofile
+        id: gofile
+        if: inputs.upload_to_gofile
+        shell: bash
+        working-directory: work
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          set -uo pipefail
+          URL=""
+          if RESPONSE=$(curl -fsS --retry 3 --retry-delay 10 -F "file=@$ARCHIVE" https://upload.gofile.io/uploadfile); then
+            URL=$(jq -r 'select(.status == "ok") | .data.downloadPage // empty' <<< "$RESPONSE" || true)
           fi
-          (cd out && sha256sum -- * > SHA256SUMS.txt)
-          ls -l out
+          if [[ -n "$URL" ]]; then
+            echo "url=$URL" >> "$GITHUB_OUTPUT"
+            echo "Gofile: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Gofile upload failed; the release will not have a mirror link."
+          fi
+
+      - name: Split and Checksum
+        shell: bash
+        working-directory: work/out
+        run: |
+          set -euo pipefail
+          # GitHub release assets must be under 2 GiB.
+          for f in *.tar.7z; do
+            if (( $(stat -c %s "$f") > 1900 * 1024 * 1024 )); then
+              split -b 1900M -a 3 --numeric-suffixes=1 "$f" "$f."
+              rm -f "$f"
+            fi
+          done
+          sha256sum -- * > SHA256SUMS.txt
+          ls -l
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -319,6 +355,8 @@ jobs:
             System image: ${{ inputs.custom_system_url }}
 
             Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.
+            ${{ steps.gofile.outputs.url && format('Mirror (single file, may expire when unused): {0}', steps.gofile.outputs.url) || '' }}
+
             Untested on a device. Keep stock firmware at hand before flashing.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
