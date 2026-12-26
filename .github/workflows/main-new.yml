@@ -99,6 +99,7 @@ jobs:
             unzip \
             p7zip-full \
             unar \
+            aria2 \
             bzip2 \
             file \
             wget \
@@ -129,12 +130,22 @@ jobs:
             exit 1
           fi
 
+      # Runs alongside the stock firmware steps; collected further down.
+      - name: Start Custom ROM Download
+        shell: bash
+        env:
+          ROM_URL: ${{ inputs.custom_system_url }}
+        run: |
+          nohup bash -c 'bash scripts/download_rom.sh "$ROM_URL" work/custom_rom_download; echo $? > work/rom.exit' \
+            > work/rom.log 2>&1 &
+          echo $! > work/rom.pid
+
       - name: Stock Image Cache Key
         id: stock_key
         shell: bash
         env:
           SOURCE: ${{ inputs.device_preset }}|${{ inputs.stock_firmware_url }}
-        run: echo "key=stock-super-v1-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+        run: echo "key=stock-super-v2-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cached Stock Super Image
         id: stock_cache
@@ -191,47 +202,18 @@ jobs:
           path: work/stock_super_sparse.img
           key: ${{ steps.stock_key.outputs.key }}
 
-      - name: Download and Extract Custom System Image
+      - name: Extract Custom System Image
         shell: bash
         working-directory: work
-        env:
-          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           set -euo pipefail
-          report_error() { echo "::error title=$1::$2"; exit 1; }
-
-          download_curl() {
-            curl -fL --retry 3 --retry-delay 5 -A "${2:-Mozilla/5.0}" "$1" -o custom_rom_download
-          }
-
-          if [[ "$ROM_URL" =~ (drive|docs)\.google\.com ]]; then
-            gdown --fuzzy --output custom_rom_download "$ROM_URL" \
-              || report_error "Google Drive ROM download failed" "Could not download from Google Drive."
-          elif [[ "$ROM_URL" == *"mega.nz"* ]]; then
-            megadl -o custom_rom_download "$ROM_URL" \
-              || report_error "MEGA ROM download failed" "Could not download from MEGA."
-          elif [[ "$ROM_URL" == *"sourceforge.net"* ]]; then
-            SF_URL="${ROM_URL%%\?*}"
-            SF_URL="${SF_URL%/}"
-            [[ "$SF_URL" == *"/projects/"*"/files/"* && "$SF_URL" != */download ]] && SF_URL="${SF_URL}/download"
-            download_curl "$SF_URL" "Wget/1.21.2" || report_error "SourceForge ROM download failed" "Check URL."
-          elif [[ "$ROM_URL" == *"mediafire.com"* ]]; then
-            MF_DIRECT=$(curl -fsSL -A "Mozilla/5.0" "$ROM_URL" \
-              | grep -oE "https://download[0-9]*\.mediafire\.com/[^\"' <>]+" | head -n 1 || true)
-            [ -n "$MF_DIRECT" ] || report_error "MediaFire resolution failed" "Could not extract direct link."
-            download_curl "$MF_DIRECT" || report_error "MediaFire ROM download failed" "Check link."
-          elif [[ "$ROM_URL" == *"dropbox.com"* ]]; then
-            DB_URL="$ROM_URL"
-            if [[ "$DB_URL" == *"dl=0"* ]]; then
-              DB_URL="${DB_URL//dl=0/dl=1}"
-            elif [[ "$DB_URL" != *"dl=1"* ]]; then
-              [[ "$DB_URL" == *"?"* ]] && DB_URL="${DB_URL}&dl=1" || DB_URL="${DB_URL}?dl=1"
-            fi
-            download_curl "$DB_URL" || report_error "Dropbox ROM download failed" "Check link."
-          else
-            download_curl "$ROM_URL" || report_error "ROM download failed" "Could not download custom ROM URL."
-          fi
-
+          echo "Waiting for the download..."
+          while [[ ! -f rom.exit ]]; do
+            kill -0 "$(cat rom.pid)" 2>/dev/null || { sleep 2; break; }
+            sleep 3
+          done
+          cat rom.log
+          [[ "$(cat rom.exit 2>/dev/null)" == "0" ]] || { echo "::error title=ROM download failed::See the log above."; exit 1; }
           ../scripts/extract_image.sh rom custom_rom_download custom_system.img
           ls -lh custom_system.img
 
