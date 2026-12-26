@@ -1,8 +1,6 @@
 name: Android Super Repack (Universal FS)
 
 on:
-  push:
-    branches: [perf/faster]
   workflow_dispatch:
     inputs:
       device_preset:
@@ -85,9 +83,9 @@ jobs:
       - name: Validate Inputs
         shell: bash
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
-          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           if [[ "$PRESET" == "none (Use Custom URL below)" && -z "$FIRMWARE_URL" ]]; then
             echo "::error::Choose a firmware preset or provide stock_firmware_url."
@@ -103,7 +101,7 @@ jobs:
         id: stock_key
         shell: bash
         env:
-          SOURCE: Samsung A04s (64GB)|
+          SOURCE: ${{ inputs.device_preset }}|${{ inputs.stock_firmware_url }}
         run: echo "key=stock-parts-${{ hashFiles('scripts/prepare_stock.sh') }}-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cached Stock Partitions
@@ -117,7 +115,7 @@ jobs:
       - name: Install Missing Tools
         shell: bash
         env:
-          SOURCES:  https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
+          SOURCES: ${{ inputs.stock_firmware_url }} ${{ inputs.custom_system_url }}
           NEED_STOCK: ${{ steps.stock_cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
@@ -138,7 +136,7 @@ jobs:
       - name: Start Custom ROM Download
         shell: bash
         env:
-          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           nohup bash -c 'bash scripts/download_rom.sh "$ROM_URL" work/custom_rom_download &&
             bash scripts/extract_image.sh rom work/custom_rom_download work/custom_system.img
@@ -150,8 +148,8 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -202,10 +200,10 @@ jobs:
         shell: bash
         run: |
           FLAGS=()
-          [[ "true" == "true" ]] && FLAGS+=(-s)
-          [[ "false" == "true" ]] && FLAGS+=(-e)
-          [[ "false" == "true" ]] && FLAGS+=(-x)
-          [[ "true" == "true" ]] && FLAGS+=(-w)
+          [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
+          [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
+          [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
+          [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
           echo "Running with flags: ${FLAGS[*]}"
           # Move rather than copy; "-" tells the script system.img is in place.
           mv work/custom_system.img work/stock/super/system.img
@@ -240,12 +238,12 @@ jobs:
         working-directory: work
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE: true
-          GOFILE: true
+          RELEASE: ${{ inputs.upload_to_release }}
+          GOFILE: ${{ inputs.upload_to_gofile }}
           ARCHIVE: ${{ steps.package.outputs.archive }}
-          TAG: a04s-a16-fast-cold
-          PRESET: Samsung A04s (64GB)
-          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+          PRESET: ${{ inputs.device_preset }}
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           set -euo pipefail
           if [[ "$GOFILE" == "true" ]]; then
@@ -289,7 +287,7 @@ jobs:
           fi
 
       - name: Upload Artifact
-        if: ${{ !cancelled() && steps.package.outcome == 'success' && (false || failure()) }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && (!inputs.upload_to_release || failure()) }}
         uses: actions/upload-artifact@v4
         with:
           name: repacked-super-image
