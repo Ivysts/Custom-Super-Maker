@@ -8,6 +8,8 @@ with a custom GSI, runs entirely in GitHub Actions.
 ```
 scripts/           # Main shell scripts (entrypoints)
   repacksuper.sh        # Unpack stock super, replace system, repack
+  extract_image.sh      # Unwrap zip/7z/rar/tar/xz/gz/bz2/zst/lz4 to one image
+  download_rom.sh       # Fetch a custom system image (main-new.yml)
   repacksuper_lite.sh   # Same + product debloat + EROFS + auto-sizing
   compress_system_img.sh# Convert any system image to EROFS LZ4HC
   heimdall_flash.sh     # Flash a single .img via Heimdall
@@ -40,6 +42,7 @@ assets/
 | `main.yml` | manual | Download stock firmware + GSI → repack → upload `.tar` |
 | `stable.yml` | manual | Same + firmware caching, more flags |
 | `testing.yml` | manual | Full pipeline: firmware → OEM port or GSI download → (optional EROFS) → repack → upload |
+| `main-new.yml` | manual | Cached stock firmware + GSI → repack → pre-release (+ Gofile) |
 
 All run on `ubuntu-latest`. Dependencies installed via `apt` (erofs-utils,
 android-sdk-libsparse-utils, lz4, etc.).
