@@ -259,7 +259,7 @@ jobs:
             rm -rf rom_unzip custom_rom_download
           elif echo "$FILE_TYPE" | grep -qi "7-zip archive"; then
             mkdir -p rom_7z
-            7z x -y custom_rom_download -o rom_7z
+            7z x -y custom_rom_download -orom_7z
             IMG_FOUND=$(pick_img rom_7z)
             [ -n "$IMG_FOUND" ] || report_error "No .img in 7z" "No image found inside 7z."
             mv "$IMG_FOUND" custom_system.img
