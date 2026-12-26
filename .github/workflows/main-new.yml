@@ -70,15 +70,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Hosted runners usually have 80+ GB free, so only clean up when short.
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          swap-storage: true
+        shell: bash
+        run: |
+          avail=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')
+          echo "Free space: ${avail} GB"
+          if (( avail < 40 )); then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          fi
 
       - name: Cache pip packages
         uses: actions/cache@v4
@@ -98,6 +98,8 @@ jobs:
             zstd \
             unzip \
             p7zip-full \
+            unar \
+            bzip2 \
             file \
             wget \
             curl \
@@ -115,7 +117,7 @@ jobs:
           ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
-          chmod +x ./scripts/repacksuper.sh
+          chmod +x ./scripts/repacksuper.sh ./scripts/extract_image.sh
           mkdir -p work
 
           if [[ "$PRESET" == "none (Use Custom URL below)" && -z "$FIRMWARE_URL" ]]; then
@@ -127,7 +129,22 @@ jobs:
             exit 1
           fi
 
+      - name: Stock Image Cache Key
+        id: stock_key
+        shell: bash
+        env:
+          SOURCE: ${{ inputs.device_preset }}|${{ inputs.stock_firmware_url }}
+        run: echo "key=stock-super-v1-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Cached Stock Super Image
+        id: stock_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/stock_super_sparse.img
+          key: ${{ steps.stock_key.outputs.key }}
+
       - name: Download and Extract Stock Super Image
+        if: steps.stock_cache.outputs.cache-hit != 'true'
         shell: bash
         working-directory: work
         env:
@@ -164,19 +181,15 @@ jobs:
               ;;
           esac
 
-          unzip -tq stock_firmware.zip >/dev/null 2>&1 || report_error "Invalid ZIP" "Stock firmware is not a valid ZIP."
-          AP_ENTRY=$(unzip -Z1 stock_firmware.zip | grep -iE '(^|/)AP_[^/]*\.tar\.md5$' | head -n 1 || true)
-          [ -n "$AP_ENTRY" ] || report_error "Missing AP" "AP_*.tar.md5 not found in ZIP."
-          unzip -o -j stock_firmware.zip "$AP_ENTRY" >/dev/null
-          AP_FILENAME=$(basename "$AP_ENTRY")
-          rm -f stock_firmware.zip
+          ../scripts/extract_image.sh firmware stock_firmware.zip stock_super_sparse.img
 
-          tar -xf "$AP_FILENAME" --wildcards '*super.img*.lz4'
-          rm -f "$AP_FILENAME"
-          SUPER_LZ4=$(find . -maxdepth 1 -type f -name '*super.img*.lz4' -print -quit)
-          [ -n "$SUPER_LZ4" ] || report_error "Missing super.img" "No super.img*.lz4 in AP archive."
-          lz4 -d "$SUPER_LZ4" stock_super_sparse.img
-          rm -f "$SUPER_LZ4"
+      - name: Save Stock Super Image to Cache
+        if: steps.stock_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: work/stock_super_sparse.img
+          key: ${{ steps.stock_key.outputs.key }}
 
       - name: Download and Extract Custom System Image
         shell: bash
@@ -219,54 +232,7 @@ jobs:
             download_curl "$ROM_URL" || report_error "ROM download failed" "Could not download custom ROM URL."
           fi
 
-          [ -s "custom_rom_download" ] || report_error "Downloaded ROM is empty" "0-byte file."
-          FILE_TYPE=$(file -b custom_rom_download)
-          echo "Detected ROM file type: $FILE_TYPE"
-          if echo "$FILE_TYPE" | grep -qiE "HTML document|SGML document"; then
-            report_error "Downloaded file is HTML" "Host returned a webpage instead of an image."
-          fi
-
-          pick_img() {
-            local dir="$1"
-            local img
-            img=$(find "$dir" -type f -iname "system*.img" | head -n 1 || true)
-            [ -n "$img" ] || img=$(find "$dir" -type f -name "*.img" | head -n 1 || true)
-            printf '%s' "$img"
-          }
-
-          if echo "$FILE_TYPE" | grep -qi "XZ compressed"; then
-            mv custom_rom_download custom_system.img.xz
-            xz -df custom_system.img.xz
-          elif echo "$FILE_TYPE" | grep -qi "gzip compressed"; then
-            mv custom_rom_download custom_system.img.gz
-            gzip -df custom_system.img.gz
-          elif echo "$FILE_TYPE" | grep -qi "LZ4 compressed"; then
-            mv custom_rom_download custom_rom.img.lz4
-            lz4 -d custom_rom.img.lz4 custom_system.img
-            rm -f custom_rom.img.lz4
-          elif echo "$FILE_TYPE" | grep -qi "Zstandard compressed"; then
-            mv custom_rom_download custom_rom.img.zst
-            zstd -d custom_rom.img.zst -o custom_system.img
-            rm -f custom_rom.img.zst
-          elif echo "$FILE_TYPE" | grep -qi "^Zip archive"; then
-            mkdir -p rom_unzip
-            unzip -o custom_rom_download -d rom_unzip
-            IMG_FOUND=$(pick_img rom_unzip)
-            [ -n "$IMG_FOUND" ] || report_error "No .img in ZIP" "No image found inside ZIP."
-            mv "$IMG_FOUND" custom_system.img
-            rm -rf rom_unzip custom_rom_download
-          elif echo "$FILE_TYPE" | grep -qi "7-zip archive"; then
-            mkdir -p rom_7z
-            7z x -y custom_rom_download -orom_7z
-            IMG_FOUND=$(pick_img rom_7z)
-            [ -n "$IMG_FOUND" ] || report_error "No .img in 7z" "No image found inside 7z."
-            mv "$IMG_FOUND" custom_system.img
-            rm -rf rom_7z custom_rom_download
-          else
-            mv custom_rom_download custom_system.img
-          fi
-
-          [ -s "custom_system.img" ] || report_error "Custom system image missing" "Failed to produce custom_system.img."
+          ../scripts/extract_image.sh rom custom_rom_download custom_system.img
           ls -lh custom_system.img
 
       - name: Run Repack
@@ -289,13 +255,12 @@ jobs:
           test -f repacked_super.img || { echo "::error::Repacked image missing."; exit 1; }
           mv -f repacked_super.img super.img
           BASE="repacked_super_$(date +%Y%m%d)"
-          tar -cf "$BASE.tar" super.img
-          rm -f super.img stock_super_sparse.img custom_system.img
-          rm -rf repacksuper
+          rm -rf repacksuper stock_super_sparse.img custom_system.img
 
+          # Stream the tar straight into 7z; level 1 trades a little size for a lot of speed.
           mkdir -p out
-          7z a -t7z -mx=5 "out/$BASE.tar.7z" "$BASE.tar"
-          rm -f "$BASE.tar"
+          tar -cf - super.img | 7z a -t7z -mx=1 -bd -si"$BASE.tar" "out/$BASE.tar.7z"
+          rm -f super.img
           echo "archive=out/$BASE.tar.7z" >> "$GITHUB_OUTPUT"
 
       # Optional mirror: one unsplit file. A failure here must not block the release.
@@ -334,14 +299,6 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           ls -l
 
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: repacked-super-image
-          path: work/out/*
-          compression-level: 0
-          retention-days: 7
-
       # gh CLI instead of softprops/action-gh-release, which stalled on a 1.6 GB asset.
       - name: Upload Release
         if: inputs.upload_to_release
@@ -371,3 +328,12 @@ jobs:
             gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
           fi
           gh release upload "$TAG" work/out/* --clobber
+
+      - name: Upload Artifact
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && (!inputs.upload_to_release || failure()) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repacked-super-image
+          path: work/out/*
+          compression-level: 0
+          retention-days: 7
