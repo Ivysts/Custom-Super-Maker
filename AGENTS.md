@@ -9,6 +9,7 @@ with a custom GSI, runs entirely in GitHub Actions.
 scripts/           # Main shell scripts (entrypoints)
   repacksuper.sh        # Unpack stock super, replace system, repack
   extract_image.sh      # Unwrap zip/7z/rar/tar/xz/gz/bz2/zst/lz4 to one image
+  prepare_stock.sh      # Cacheable stock partitions for repacksuper.sh (main-new.yml)
   download_rom.sh       # Fetch a custom system image (main-new.yml)
   repacksuper_lite.sh   # Same + product debloat + EROFS + auto-sizing
   compress_system_img.sh# Convert any system image to EROFS LZ4HC

@@ -54,7 +54,7 @@ on:
         description: 'Make partitions writable (-w)'
         required: false
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: repack-super-${{ github.ref }}
@@ -80,47 +80,13 @@ jobs:
             sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           fi
 
-      - name: Cache pip packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: pip-gdown-${{ runner.os }}
-
-      - name: Install Dependencies
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            android-sdk-libsparse-utils \
-            tar \
-            xz-utils \
-            lz4 \
-            zstd \
-            unzip \
-            p7zip-full \
-            unar \
-            aria2 \
-            bzip2 \
-            file \
-            wget \
-            curl \
-            megatools \
-            f2fs-tools \
-            erofs-utils \
-            python3-pip
-          python3 -m pip install --upgrade --break-system-packages gdown || pip install gdown
-
-      - name: Validate Inputs and Script
+      - name: Validate Inputs
         shell: bash
         env:
           PRESET: ${{ inputs.device_preset }}
           FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
           ROM_URL: ${{ inputs.custom_system_url }}
         run: |
-          test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
-          chmod +x ./scripts/repacksuper.sh ./scripts/extract_image.sh
-          mkdir -p work
-
           if [[ "$PRESET" == "none (Use Custom URL below)" && -z "$FIRMWARE_URL" ]]; then
             echo "::error::Choose a firmware preset or provide stock_firmware_url."
             exit 1
@@ -129,32 +95,55 @@ jobs:
             echo "::error::custom_system_url is required."
             exit 1
           fi
-
-      # Runs alongside the stock firmware steps; collected further down.
-      - name: Start Custom ROM Download
-        shell: bash
-        env:
-          ROM_URL: ${{ inputs.custom_system_url }}
-        run: |
-          nohup bash -c 'bash scripts/download_rom.sh "$ROM_URL" work/custom_rom_download; echo $? > work/rom.exit' \
-            > work/rom.log 2>&1 &
-          echo $! > work/rom.pid
+          mkdir -p work
 
       - name: Stock Image Cache Key
         id: stock_key
         shell: bash
         env:
           SOURCE: ${{ inputs.device_preset }}|${{ inputs.stock_firmware_url }}
-        run: echo "key=stock-super-v2-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+        run: echo "key=stock-parts-${{ hashFiles('scripts/prepare_stock.sh') }}-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore Cached Stock Super Image
+      - name: Restore Cached Stock Partitions
         id: stock_cache
         uses: actions/cache/restore@v4
         with:
-          path: work/stock_super_sparse.img
+          path: work/stock
           key: ${{ steps.stock_key.outputs.key }}
 
-      - name: Download and Extract Stock Super Image
+      # Only what is missing; most tools ship with the runner image.
+      - name: Install Missing Tools
+        shell: bash
+        env:
+          SOURCES: ${{ inputs.stock_firmware_url }} ${{ inputs.custom_system_url }}
+          NEED_STOCK: ${{ steps.stock_cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for pair in simg2img:android-sdk-libsparse-utils 7z:p7zip-full lz4:lz4 zstd:zstd aria2c:aria2; do
+            command -v "${pair%%:*}" > /dev/null || packages+=("${pair#*:}")
+          done
+          if [[ "$SOURCES" == *mega.nz* ]] && ! command -v megadl > /dev/null; then packages+=(megatools); fi
+          if (( ${#packages[@]} )); then
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" ||
+              { sudo apt-get update && sudo apt-get install -y --no-install-recommends "${packages[@]}"; }
+          fi
+          if [[ "$NEED_STOCK" == "true" || "$SOURCES" =~ (drive|docs)\.google\.com ]]; then
+            pip install --quiet --break-system-packages gdown
+          fi
+
+      # Downloads and unpacks the ROM while the stock firmware is handled.
+      - name: Start Custom ROM Download
+        shell: bash
+        env:
+          ROM_URL: ${{ inputs.custom_system_url }}
+        run: |
+          nohup bash -c 'bash scripts/download_rom.sh "$ROM_URL" work/custom_rom_download &&
+            bash scripts/extract_image.sh rom work/custom_rom_download work/custom_system.img
+            echo $? > work/rom.exit' > work/rom.log 2>&1 &
+          echo $! > work/rom.pid
+
+      - name: Download and Prepare Stock Partitions
         if: steps.stock_cache.outputs.cache-hit != 'true'
         shell: bash
         working-directory: work
@@ -193,40 +182,33 @@ jobs:
           esac
 
           ../scripts/extract_image.sh firmware stock_firmware.zip stock_super_sparse.img
+          ../scripts/prepare_stock.sh stock_super_sparse.img stock
 
-      - name: Save Stock Super Image to Cache
-        if: steps.stock_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: work/stock_super_sparse.img
-          key: ${{ steps.stock_key.outputs.key }}
-
-      - name: Extract Custom System Image
+      - name: Wait for Custom System Image
         shell: bash
         working-directory: work
         run: |
-          set -euo pipefail
-          echo "Waiting for the download..."
           while [[ ! -f rom.exit ]]; do
             kill -0 "$(cat rom.pid)" 2>/dev/null || { sleep 2; break; }
-            sleep 3
+            sleep 2
           done
           cat rom.log
-          [[ "$(cat rom.exit 2>/dev/null)" == "0" ]] || { echo "::error title=ROM download failed::See the log above."; exit 1; }
-          ../scripts/extract_image.sh rom custom_rom_download custom_system.img
+          [[ "$(cat rom.exit 2>/dev/null)" == "0" ]] || { echo "::error title=ROM failed::See the log above."; exit 1; }
           ls -lh custom_system.img
 
       - name: Run Repack
         shell: bash
         run: |
-          FLAGS=(-r "$(pwd)/work")
+          FLAGS=()
           [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
           [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
           [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
           [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
           echo "Running with flags: ${FLAGS[*]}"
-          ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
+          # Move rather than copy; "-" tells the script system.img is in place.
+          mv work/custom_system.img work/stock/super/system.img
+          ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock - work/repacked_super.img
+          rm -f work/stock/super/system.img
 
       - name: Package Flashable Archive
         id: package
@@ -237,79 +219,72 @@ jobs:
           test -f repacked_super.img || { echo "::error::Repacked image missing."; exit 1; }
           mv -f repacked_super.img super.img
           BASE="repacked_super_$(date +%Y%m%d)"
-          rm -rf repacksuper stock_super_sparse.img custom_system.img
-
-          # Stream the tar straight into 7z; level 1 trades a little size for a lot of speed.
-          mkdir -p out
-          tar -cf - super.img | 7z a -t7z -mx=1 -bd -si"$BASE.tar" "out/$BASE.tar.7z"
+          mkdir -p full out
+          tar -cf - super.img | zstd -q -T0 -3 -o "full/$BASE.tar.zst"
           rm -f super.img
-          echo "archive=out/$BASE.tar.7z" >> "$GITHUB_OUTPUT"
 
-      # Optional mirror: one unsplit file. A failure here must not block the release.
-      - name: Upload to Gofile
-        id: gofile
-        if: inputs.upload_to_gofile
+          # GitHub release assets must be under 2 GiB.
+          if (( $(stat -c %s "full/$BASE.tar.zst") > 1900 * 1024 * 1024 )); then
+            split -b 1900M -a 3 --numeric-suffixes=1 "full/$BASE.tar.zst" "out/$BASE.tar.zst."
+          else
+            ln "full/$BASE.tar.zst" "out/$BASE.tar.zst"
+          fi
+          (cd out && sha256sum -- * > SHA256SUMS.txt && ls -l)
+          echo "archive=full/$BASE.tar.zst" >> "$GITHUB_OUTPUT"
+
+      # Release and Gofile mirror upload side by side. A Gofile failure only warns.
+      - name: Upload
         shell: bash
         working-directory: work
         env:
-          ARCHIVE: ${{ steps.package.outputs.archive }}
-        run: |
-          set -uo pipefail
-          URL=""
-          if RESPONSE=$(curl -fsS --retry 3 --retry-delay 10 -F "file=@$ARCHIVE" https://upload.gofile.io/uploadfile); then
-            URL=$(jq -r 'select(.status == "ok") | .data.downloadPage // empty' <<< "$RESPONSE" || true)
-          fi
-          if [[ -n "$URL" ]]; then
-            echo "url=$URL" >> "$GITHUB_OUTPUT"
-            echo "Gofile: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::Gofile upload failed; the release will not have a mirror link."
-          fi
-
-      - name: Split and Checksum
-        shell: bash
-        working-directory: work/out
-        run: |
-          set -euo pipefail
-          # GitHub release assets must be under 2 GiB.
-          for f in *.tar.7z; do
-            if (( $(stat -c %s "$f") > 1900 * 1024 * 1024 )); then
-              split -b 1900M -a 3 --numeric-suffixes=1 "$f" "$f."
-              rm -f "$f"
-            fi
-          done
-          sha256sum -- * > SHA256SUMS.txt
-          ls -l
-
-      # gh CLI instead of softprops/action-gh-release, which stalled on a 1.6 GB asset.
-      - name: Upload Release
-        if: inputs.upload_to_release
-        timeout-minutes: 30
-        shell: bash
-        env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE: ${{ inputs.upload_to_release }}
+          GOFILE: ${{ inputs.upload_to_gofile }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
           TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
           PRESET: ${{ inputs.device_preset }}
           ROM_URL: ${{ inputs.custom_system_url }}
-          MIRROR: ${{ steps.gofile.outputs.url }}
         run: |
           set -euo pipefail
-          {
+          if [[ "$GOFILE" == "true" ]]; then
+            curl -fsS --retry 3 --retry-delay 10 -F "file=@$ARCHIVE" https://upload.gofile.io/uploadfile > gofile.json &
+          fi
+
+          notes() {
             printf 'Stock firmware: %s\n' "$PRESET"
             printf 'System image: %s\n\n' "$ROM_URL"
-            echo 'Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.'
-            if [[ -n "$MIRROR" ]]; then
-              printf '\nMirror (single file, may expire when unused): %s\n' "$MIRROR"
+            echo 'Extract the `.tar.zst` with 7-Zip 24.01 or newer (for `.001`/`.002` parts, open `.001`) to get the `.tar`, then flash it in the Odin AP slot.'
+            if [[ -n "${1:-}" ]]; then
+              printf '\nMirror (single file, may expire when unused): %s\n' "$1"
             fi
             printf '\nUntested on a device. Keep stock firmware at hand before flashing.\n'
-          } > notes.md
+          }
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --prerelease --notes-file notes.md
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
+          if [[ "$RELEASE" == "true" ]]; then
+            notes > notes.md
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --prerelease --notes-file notes.md
+            else
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
+            fi
+            timeout 30m gh release upload "$TAG" out/* --clobber
           fi
-          gh release upload "$TAG" work/out/* --clobber
+
+          if [[ "$GOFILE" == "true" ]]; then
+            url=""
+            if wait $!; then
+              url=$(jq -r 'select(.status == "ok") | .data.downloadPage // empty' gofile.json || true)
+            fi
+            if [[ -n "$url" ]]; then
+              echo "Gofile: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [[ "$RELEASE" == "true" ]]; then
+                notes "$url" > notes.md
+                gh release edit "$TAG" --notes-file notes.md
+              fi
+            else
+              echo "::warning::Gofile upload failed; no mirror link."
+            fi
+          fi
 
       - name: Upload Artifact
         if: ${{ !cancelled() && steps.package.outcome == 'success' && (!inputs.upload_to_release || failure()) }}
@@ -319,3 +294,12 @@ jobs:
           path: work/out/*
           compression-level: 0
           retention-days: 7
+
+      # Saved last so it never delays the release.
+      - name: Save Stock Partitions to Cache
+        if: steps.stock_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: work/stock
+          key: ${{ steps.stock_key.outputs.key }}

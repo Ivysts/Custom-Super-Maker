@@ -69,6 +69,8 @@ for depth in 1 2 3 4 5 6 7 8; do
       elif [[ $type == "Zip archive"* ]]; then
         unzip -q "$current" -d "$next"
       elif [[ $type == "RAR archive"* ]]; then
+        command -v unar > /dev/null || sudo apt-get install -y -qq unar > /dev/null ||
+          { sudo apt-get update -qq && sudo apt-get install -y -qq unar > /dev/null; }
         unar -quiet -no-directory -output-directory "$next" "$current"
       else
         7z x -y -bd -o"$next" "$current" > /dev/null
