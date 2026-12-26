@@ -243,7 +243,7 @@ jobs:
           RELEASE: true
           GOFILE: true
           ARCHIVE: ${{ steps.package.outputs.archive }}
-          TAG: a04s-a16-fast-warm
+          TAG: a04s-a16-fast-warm2
           PRESET: Samsung A04s (64GB)
           ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
         run: |
