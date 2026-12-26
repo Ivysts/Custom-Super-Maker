@@ -1,8 +1,6 @@
 name: Android Super Repack (Universal FS)
 
 on:
-  push:
-    branches: [feat/main-new-workflow]
   workflow_dispatch:
     inputs:
       device_preset:
@@ -107,9 +105,9 @@ jobs:
       - name: Validate Inputs and Script
         shell: bash
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
-          ROM_URL: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
           chmod +x ./scripts/repacksuper.sh
@@ -128,8 +126,8 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -179,7 +177,7 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          ROM_URL: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -270,10 +268,10 @@ jobs:
         shell: bash
         run: |
           FLAGS=(-r "$(pwd)/work")
-          [[ "true" == "true" ]] && FLAGS+=(-s)
-          [[ "false" == "true" ]] && FLAGS+=(-e)
-          [[ "false" == "true" ]] && FLAGS+=(-x)
-          [[ "true" == "true" ]] && FLAGS+=(-w)
+          [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
+          [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
+          [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
+          [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
           echo "Running with flags: ${FLAGS[*]}"
           ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
 
@@ -309,16 +307,16 @@ jobs:
           retention-days: 7
 
       - name: Upload Release
-        if: true
+        if: inputs.upload_to_release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ 'a04s-a16-lineage23.2-test' }}
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
           prerelease: true
           fail_on_unmatched_files: true
           files: work/out/*
           body: |
-            Stock firmware: Samsung A04s (64GB)
-            System image: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+            Stock firmware: ${{ inputs.device_preset }}
+            System image: ${{ inputs.custom_system_url }}
 
             Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.
             Untested on a device. Keep stock firmware at hand before flashing.
