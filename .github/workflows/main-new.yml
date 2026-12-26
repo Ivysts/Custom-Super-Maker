@@ -342,21 +342,32 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+      # gh CLI instead of softprops/action-gh-release, which stalled on a 1.6 GB asset.
       - name: Upload Release
         if: inputs.upload_to_release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
-          prerelease: true
-          fail_on_unmatched_files: true
-          files: work/out/*
-          body: |
-            Stock firmware: ${{ inputs.device_preset }}
-            System image: ${{ inputs.custom_system_url }}
-
-            Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.
-            ${{ steps.gofile.outputs.url && format('Mirror (single file, may expire when unused): {0}', steps.gofile.outputs.url) || '' }}
-
-            Untested on a device. Keep stock firmware at hand before flashing.
+        timeout-minutes: 30
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+          PRESET: ${{ inputs.device_preset }}
+          ROM_URL: ${{ inputs.custom_system_url }}
+          MIRROR: ${{ steps.gofile.outputs.url }}
+        run: |
+          set -euo pipefail
+          {
+            printf 'Stock firmware: %s\n' "$PRESET"
+            printf 'System image: %s\n\n' "$ROM_URL"
+            echo 'Extract the `.tar.7z` (or all `.7z.00x` parts, starting from `.001`) with 7-Zip to get the `.tar`, then flash it in the Odin AP slot.'
+            if [[ -n "$MIRROR" ]]; then
+              printf '\nMirror (single file, may expire when unused): %s\n' "$MIRROR"
+            fi
+            printf '\nUntested on a device. Keep stock firmware at hand before flashing.\n'
+          } > notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease --notes-file notes.md
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
+          fi
+          gh release upload "$TAG" work/out/* --clobber
