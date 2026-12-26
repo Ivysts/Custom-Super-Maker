@@ -210,27 +210,32 @@ jobs:
           ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock - work/repacked_super.img
           rm -f work/stock/super/system.img
 
-      - name: Package Flashable Archive
+      # The plain .tar goes straight into Odin. Only a release needs compressing,
+      # because GitHub limits each asset to 2 GiB.
+      - name: Package Flashable Tar
         id: package
         shell: bash
         working-directory: work
+        env:
+          RELEASE: ${{ inputs.upload_to_release }}
         run: |
           set -euo pipefail
           test -f repacked_super.img || { echo "::error::Repacked image missing."; exit 1; }
           mv -f repacked_super.img super.img
           BASE="repacked_super_$(date +%Y%m%d)"
           mkdir -p full out
-          tar -cf - super.img | zstd -q -T0 -6 --long=27 -o "full/$BASE.tar.zst"
+          tar -cf "full/$BASE.tar" super.img
           rm -f super.img
+          ls -lh full
 
-          # GitHub release assets must be under 2 GiB.
-          if (( $(stat -c %s "full/$BASE.tar.zst") > 1900 * 1024 * 1024 )); then
-            split -b 1900M -a 3 --numeric-suffixes=1 "full/$BASE.tar.zst" "out/$BASE.tar.zst."
-          else
-            ln "full/$BASE.tar.zst" "out/$BASE.tar.zst"
+          if [[ "$RELEASE" == "true" ]]; then
+            (cd full && 7z a -t7z -mx=1 -bd -v1900m "../out/$BASE.tar.7z" "$BASE.tar")
+            if [[ ! -e "out/$BASE.tar.7z.002" ]]; then
+              mv "out/$BASE.tar.7z.001" "out/$BASE.tar.7z"
+            fi
+            (cd out && sha256sum -- * > SHA256SUMS.txt && ls -l)
           fi
-          (cd out && sha256sum -- * > SHA256SUMS.txt && ls -l)
-          echo "archive=full/$BASE.tar.zst" >> "$GITHUB_OUTPUT"
+          echo "archive=full/$BASE.tar" >> "$GITHUB_OUTPUT"
 
       # Release and Gofile mirror upload side by side. A Gofile failure only warns.
       - name: Upload
@@ -254,9 +259,9 @@ jobs:
           notes() {
             printf 'Stock firmware: %s\n' "$PRESET"
             printf 'System image: %s\n\n' "$ROM_URL"
-            echo 'Extract the `.tar.zst` with 7-Zip 24.01 or newer (for `.001`/`.002` parts, open `.001`) to get the `.tar`, then flash it in the Odin AP slot.'
+            echo 'Extract the `.7z` with 7-Zip (for `.001`/`.002` parts, open `.001`) to get the `.tar`, then flash it in the Odin AP slot.'
             if [[ -n "${1:-}" ]]; then
-              printf '\nMirror (single file, may expire when unused): %s\n' "$1"
+              printf '\nReady-to-flash .tar, no extracting (may expire when unused): %s\n' "$1"
             fi
             printf '\nUntested on a device. Keep stock firmware at hand before flashing.\n'
           }
@@ -281,7 +286,7 @@ jobs:
               url=$(jq -r 'select(.status == "ok") | .data.downloadPage // empty' gofile.json || true)
             fi
             if [[ -n "$url" ]]; then
-              echo "Gofile: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Gofile (.tar for the Odin AP slot): $url" | tee -a "$GITHUB_STEP_SUMMARY"
               if [[ "$RELEASE" == "true" ]]; then
                 notes "$url" > notes.md
                 gh release edit "$TAG" --notes-file notes.md
@@ -296,8 +301,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: repacked-super-image
-          path: work/out/*
-          compression-level: 0
+          path: work/full/*.tar
+          compression-level: 1
           retention-days: 7
 
       # Saved last so it never delays the release.
