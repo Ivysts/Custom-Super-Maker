@@ -250,7 +250,7 @@ jobs:
             mv custom_rom_download custom_rom.img.zst
             zstd -d custom_rom.img.zst -o custom_system.img
             rm -f custom_rom.img.zst
-          elif echo "$FILE_TYPE" | grep -qi "Zip archive"; then
+          elif echo "$FILE_TYPE" | grep -qi "^Zip archive"; then
             mkdir -p rom_unzip
             unzip -o custom_rom_download -d rom_unzip
             IMG_FOUND=$(pick_img rom_unzip)
