@@ -220,7 +220,7 @@ jobs:
           mv -f repacked_super.img super.img
           BASE="repacked_super_$(date +%Y%m%d)"
           mkdir -p full out
-          tar -cf - super.img | zstd -q -T0 -3 -o "full/$BASE.tar.zst"
+          tar -cf - super.img | zstd -q -T0 -6 --long=27 -o "full/$BASE.tar.zst"
           rm -f super.img
 
           # GitHub release assets must be under 2 GiB.
@@ -247,7 +247,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GOFILE" == "true" ]]; then
-            curl -fsS --retry 3 --retry-delay 10 -F "file=@$ARCHIVE" https://upload.gofile.io/uploadfile > gofile.json &
+            curl -fsS --retry 3 --retry-delay 10 -F "file=@$ARCHIVE" https://upload.gofile.io/uploadfile \
+              -w '%{stderr}Gofile upload took %{time_total}s\n' > gofile.json &
           fi
 
           notes() {
@@ -267,7 +268,11 @@ jobs:
             else
               gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
             fi
-            timeout 30m gh release upload "$TAG" out/* --clobber
+            # A stalled transfer is cut after 4 minutes and tried once more.
+            SECONDS=0
+            timeout 4m gh release upload "$TAG" out/* --clobber ||
+              timeout 10m gh release upload "$TAG" out/* --clobber
+            echo "Release upload took ${SECONDS}s"
           fi
 
           if [[ "$GOFILE" == "true" ]]; then
