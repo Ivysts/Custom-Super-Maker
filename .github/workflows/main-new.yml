@@ -1,8 +1,6 @@
 name: Android Super Repack (Universal FS)
 
 on:
-  push:
-    branches: [feat/main-new-workflow]
   workflow_dispatch:
     inputs:
       device_preset:
@@ -112,9 +110,9 @@ jobs:
       - name: Validate Inputs and Script
         shell: bash
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
-          ROM_URL: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
           chmod +x ./scripts/repacksuper.sh
@@ -133,8 +131,8 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          PRESET: Samsung A04s (64GB)
-          FIRMWARE_URL: 
+          PRESET: ${{ inputs.device_preset }}
+          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -184,7 +182,7 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          ROM_URL: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+          ROM_URL: ${{ inputs.custom_system_url }}
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -275,10 +273,10 @@ jobs:
         shell: bash
         run: |
           FLAGS=(-r "$(pwd)/work")
-          [[ "true" == "true" ]] && FLAGS+=(-s)
-          [[ "false" == "true" ]] && FLAGS+=(-e)
-          [[ "false" == "true" ]] && FLAGS+=(-x)
-          [[ "true" == "true" ]] && FLAGS+=(-w)
+          [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
+          [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
+          [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
+          [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
           echo "Running with flags: ${FLAGS[*]}"
           ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
 
@@ -303,7 +301,7 @@ jobs:
       # Optional mirror: one unsplit file. A failure here must not block the release.
       - name: Upload to Gofile
         id: gofile
-        if: true
+        if: inputs.upload_to_gofile
         shell: bash
         working-directory: work
         env:
@@ -346,14 +344,14 @@ jobs:
 
       # gh CLI instead of softprops/action-gh-release, which stalled on a 1.6 GB asset.
       - name: Upload Release
-        if: true
+        if: inputs.upload_to_release
         timeout-minutes: 30
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: a04s-a16-lineage23.2-test
-          PRESET: Samsung A04s (64GB)
-          ROM_URL: https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z/download
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+          PRESET: ${{ inputs.device_preset }}
+          ROM_URL: ${{ inputs.custom_system_url }}
           MIRROR: ${{ steps.gofile.outputs.url }}
         run: |
           set -euo pipefail
