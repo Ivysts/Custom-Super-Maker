@@ -1,6 +1,8 @@
 name: Android Super Repack (Universal FS)
 
 on:
+  push:
+    branches: [perf/main-new]
   workflow_dispatch:
     inputs:
       device_preset:
@@ -113,9 +115,9 @@ jobs:
       - name: Validate Inputs and Script
         shell: bash
         env:
-          PRESET: ${{ inputs.device_preset }}
-          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
-          ROM_URL: ${{ inputs.custom_system_url }}
+          PRESET: Samsung A04s (64GB)
+          FIRMWARE_URL: 
+          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
         run: |
           test -f ./scripts/repacksuper.sh || { echo "::error::./scripts/repacksuper.sh not found"; exit 1; }
           chmod +x ./scripts/repacksuper.sh ./scripts/extract_image.sh
@@ -134,17 +136,29 @@ jobs:
       - name: Start Custom ROM Download
         shell: bash
         env:
-          ROM_URL: ${{ inputs.custom_system_url }}
+          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
         run: |
           nohup bash -c 'bash scripts/download_rom.sh "$ROM_URL" work/custom_rom_download; echo $? > work/rom.exit' \
             > work/rom.log 2>&1 &
           echo $! > work/rom.pid
 
+      - name: TEMP extractor self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          r=$PWD; d=$(mktemp -d); cd "$d"
+          head -c 300000 /dev/urandom > system.img; cp system.img want
+          xz -k system.img; 7z a -bd a.7z system.img.xz > /dev/null
+          zstd -q system.img -o a.zst; lz4 -q system.img a.lz4; zip -q a.zip system.img
+          for f in a.7z a.zst a.lz4 a.zip; do cp $f in; "$r/scripts/extract_image.sh" rom in out; cmp out want; rm out; done
+          mkdir f; cp want f/super.img; tar -C f -cf AP_X.tar.md5 super.img; 7z a -bd fw.7z AP_X.tar.md5 > /dev/null
+          "$r/scripts/extract_image.sh" firmware fw.7z out; cmp out want
+
       - name: Stock Image Cache Key
         id: stock_key
         shell: bash
         env:
-          SOURCE: ${{ inputs.device_preset }}|${{ inputs.stock_firmware_url }}
+          SOURCE: Samsung A04s (64GB)|
         run: echo "key=stock-super-v2-$(printf '%s' "$SOURCE" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cached Stock Super Image
@@ -159,8 +173,8 @@ jobs:
         shell: bash
         working-directory: work
         env:
-          PRESET: ${{ inputs.device_preset }}
-          FIRMWARE_URL: ${{ inputs.stock_firmware_url }}
+          PRESET: Samsung A04s (64GB)
+          FIRMWARE_URL: 
         run: |
           set -euo pipefail
           report_error() { echo "::error title=$1::$2"; exit 1; }
@@ -221,10 +235,10 @@ jobs:
         shell: bash
         run: |
           FLAGS=(-r "$(pwd)/work")
-          [[ "${{ inputs.silent_mode }}" == "true" ]] && FLAGS+=(-s)
-          [[ "${{ inputs.empty_product }}" == "true" ]] && FLAGS+=(-e)
-          [[ "${{ inputs.empty_system_ext }}" == "true" ]] && FLAGS+=(-x)
-          [[ "${{ inputs.writable }}" == "true" ]] && FLAGS+=(-w)
+          [[ "true" == "true" ]] && FLAGS+=(-s)
+          [[ "false" == "true" ]] && FLAGS+=(-e)
+          [[ "false" == "true" ]] && FLAGS+=(-x)
+          [[ "true" == "true" ]] && FLAGS+=(-w)
           echo "Running with flags: ${FLAGS[*]}"
           ./scripts/repacksuper.sh "${FLAGS[@]}" work/stock_super_sparse.img work/custom_system.img work/repacked_super.img
 
@@ -248,7 +262,7 @@ jobs:
       # Optional mirror: one unsplit file. A failure here must not block the release.
       - name: Upload to Gofile
         id: gofile
-        if: inputs.upload_to_gofile
+        if: true
         shell: bash
         working-directory: work
         env:
@@ -283,14 +297,14 @@ jobs:
 
       # gh CLI instead of softprops/action-gh-release, which stalled on a 1.6 GB asset.
       - name: Upload Release
-        if: inputs.upload_to_release
+        if: true
         timeout-minutes: 30
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
-          PRESET: ${{ inputs.device_preset }}
-          ROM_URL: ${{ inputs.custom_system_url }}
+          TAG: a04s-a16-eos4.6-test2
+          PRESET: Samsung A04s (64GB)
+          ROM_URL: https://sourceforge.net/projects/e-os/files/GSI/16/eOS-v4.6-a16-2026.11.26-microG-gsi.img.xz/download
           MIRROR: ${{ steps.gofile.outputs.url }}
         run: |
           set -euo pipefail
@@ -312,7 +326,7 @@ jobs:
           gh release upload "$TAG" work/out/* --clobber
 
       - name: Upload Artifact
-        if: ${{ !cancelled() && steps.package.outcome == 'success' && (!inputs.upload_to_release || failure()) }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && (false || failure()) }}
         uses: actions/upload-artifact@v4
         with:
           name: repacked-super-image
